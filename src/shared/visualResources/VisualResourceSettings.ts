@@ -2,7 +2,7 @@ import { Modal, Notice, Setting, setTooltip } from "obsidian";
 import type ExcalidrawPlugin from "src/core/main";
 import { t } from "src/lang/helpers";
 import type { VisualDiscoveryRule } from "src/types/visualResourceTypes";
-import { compileVisualExclusions, compileVisualRules } from "./visualResourceModel";
+import { compileVisualExclusions, compileVisualRules, DEFAULT_DARK_THUMBNAIL_BACKGROUND } from "./visualResourceModel";
 import { indexedVisualFrameNames, readVisualResourceCandidate } from "./visualResourceDiscovery";
 import { visualResourceButton } from "./VisualResourceGallery";
 
@@ -21,7 +21,7 @@ export class VisualResourceSettings extends Modal {
     const old = plugin.visualResources.iconSettings(scriptName);
     this.draft = {
       iconWidth: old.iconWidth, thumbnailSize: old.thumbnailSize,
-      lightBackground: old.lightBackground, darkBackground: old.darkBackground, excludeFolders: old.exclusion,
+      lightBackground: old.lightBackground, darkBackground: DEFAULT_DARK_THUMBNAIL_BACKGROUND, excludeFolders: old.exclusion,
       ...plugin.settings.visualResources, rules: structuredClone(plugin.visualResources.rules(scriptName)),
     };
     for (const [kind] of RULE_KINDS) for (const rule of this.draft.rules[kind]) this.originalNames.set(rule, kind + ":" + rule.name);
@@ -87,9 +87,10 @@ export class VisualResourceSettings extends Modal {
         const originals = new Set(this.originalNames.values());
         const remap = (groups: string[]) => groups.flatMap(group => renamed.get(group) ?? (originals.has(group) ? [] : [group]));
         const current = this.plugin.settings.visualResources;
-        const { rules, iconWidth, thumbnailSize, lightBackground, darkBackground, excludeFolders } = this.draft;
+        const { rules, iconWidth, thumbnailSize, lightBackground, darkBackground,
+          darkBackgroundCustomized, excludeFolders } = this.draft;
         this.plugin.settings.visualResources = {
-          ...current, rules, iconWidth, thumbnailSize, lightBackground, darkBackground, excludeFolders,
+          ...current, rules, iconWidth, thumbnailSize, lightBackground, darkBackground, darkBackgroundCustomized, excludeFolders,
           groups: current.groups && remap(current.groups),
           iconGroups: current.iconGroups && Object.fromEntries(Object.entries(current.iconGroups).map(([script, groups]) => [script, remap(groups)])),
         };
@@ -117,16 +118,21 @@ export class VisualResourceSettings extends Modal {
     const row = new Setting(parent).setName(t(label));
     const picker = row.controlEl.createEl("input", { type: "color", attr: { "aria-label": t(label) } });
     const base = (value: string) => /^#[a-f0-9]{6}(?:[a-f0-9]{2})?$/i.test(value) ? value.slice(0, 7) : "#ffffff";
+    const changeColor = (value: string) => {
+      if (key === "darkBackground") this.draft.darkBackgroundCustomized = true;
+      this.draft[key] = value;
+    };
     picker.value = base(this.draft[key]);
     row.addText(control => {
       control.setValue(this.draft[key]).setPlaceholder(t("VR_TRANSPARENT")).onChange(value => {
-        this.draft[key] = value;
+        changeColor(value);
         picker.value = base(value);
       });
       picker.oninput = () => {
         const old = this.draft[key];
         const alpha = /^#[a-f0-9]{8}$/i.test(old) ? old.slice(7) : "";
-        control.setValue(this.draft[key] = picker.value + alpha);
+        changeColor(picker.value + alpha);
+        control.setValue(this.draft[key]);
       };
     });
   }

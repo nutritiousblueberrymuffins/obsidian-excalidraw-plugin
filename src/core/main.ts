@@ -100,6 +100,7 @@ import { PackageManager } from "./managers/PackageManager";
 import { MonkeyPatchManager } from "./managers/MonkeyPatchManager";
 import ExcalidrawView from "../view/ExcalidrawView";
 import { isCanvasFlowchartNavigationShortcut } from "../view/managers/flowchartNavigationShortcut";
+import { handleTextSaveShortcut } from "../view/managers/textSaveShortcut";
 import { ExcalidrawSidepanelView } from "../view/sidepanel/Sidepanel";
 import { CommandManager } from "./managers/CommandManager";
 import { LucideIconPicker } from "src/view/sidepanel/LucideIconPicker";
@@ -138,6 +139,7 @@ import {
   AutoexportCoordinator,
   type PreparedAutoexportRequest,
 } from "./managers/AutoexportCoordinator";
+import { DrawingEmbedToolbarVisibility } from "./managers/drawingEmbedActions";
 import { errorlog } from "../utils/coreUtils";
 
 declare const PLUGIN_VERSION: string;
@@ -194,9 +196,9 @@ export default class ExcalidrawPlugin extends Plugin {
   private viewMigrationHandoffManager: ViewMigrationHandoffManager;
   private viewPersistenceQueue: ViewPersistenceQueue;
   private autoexportCoordinator: AutoexportCoordinator;
+  readonly drawingEmbedToolbar = new DrawingEmbedToolbarVisibility();
   public stencilLibraryManager: StencilLibraryManager;
   public eaInstances = new WeakArray<ExcalidrawAutomate>();
-  public fourthFontLoaded: boolean = false;
   public excalidrawConfig: ExcalidrawConfig;
   public excalidrawFileModes: { [file: string]: string } = {};
   declare public settings: ExcalidrawSettings;
@@ -227,6 +229,7 @@ export default class ExcalidrawPlugin extends Plugin {
   //private slob:string;
   public loadTimestamp: number;
   public isReady = false;
+  private showFrameworks = false;
   private settingsReady: boolean = false;
   public wasPenModeActivePreviously: boolean = false;
   public popScope: (() => void) | null = null;
@@ -667,7 +670,7 @@ export default class ExcalidrawPlugin extends Plugin {
     this.logStartupEvent("Editor suggester registered");
 
     try {
-      void this.setPropertyTypes();
+      this.setPropertyTypes();
     } catch (e) {
       new Notice("Error setting up property types", 6000);
       console.error("Error setting up property types", e);
@@ -694,29 +697,60 @@ export default class ExcalidrawPlugin extends Plugin {
   }
 
   /**
-   * Loads the Excalidraw frontmatter tags to Obsidian property suggester so people can more easily find relevant front matter switches
-   * Must run after the workspace is ready
-   * @returns
+   * Loads Excalidraw properties into Obsidian's suggester after layout is ready.
+   * On newer hosts the registrations last until this plugin unloads.
    */
-  private async setPropertyTypes() {
+  private setPropertyTypes(): void {
     if (!this.settings.loadPropertySuggestions) {
       return;
     }
-    const app = this.app;
-    Object.keys(FRONTMATTER_KEYS).forEach(
-      (key: keyof typeof FRONTMATTER_KEYS) => {
-        if (FRONTMATTER_KEYS[key].depricated === true) {
-          return;
-        }
-        const { name, type } = FRONTMATTER_KEYS[key];
-        app.metadataTypeManager.setType(name, type);
-      },
-    );
+    for (const { name, type, depricated } of Object.values(FRONTMATTER_KEYS)) {
+      if (depricated) continue;
+      if (typeof this.registerPropertyType === "function") {
+        this.registerPropertyType(name, type);
+      } else {
+        // Older hosts only offer the existing vault-level assignment API.
+        this.app.metadataTypeManager.setType(name, type);
+      }
+    }
   }
 
   /** Initializes configured CJK and custom fonts across open documents. */
   public async initializeFonts(): Promise<void> {
     await this.fontManager.initializeFonts();
+  }
+
+  public getFontProviders() {
+    return this.fontManager.getFontProviders();
+  }
+
+  /** Shared lifetime owner for vault font settings and font resolution. */
+  public getFontManager(): FontManager {
+    return this.fontManager;
+  }
+
+  public subscribeToFontAvailability(listener: () => void): () => void {
+    return this.fontManager.subscribeToFontAvailability(listener);
+  }
+
+  public openFontSettings(): void {
+    this.settingsTab.openFontSettings();
+  }
+
+  /** @internal Whether the experimental Thinking Frameworks UI is enabled this session. */
+  public get frameworksEnabled(): boolean {
+    return this.showFrameworks;
+  }
+
+  /** @internal Enable or hide Thinking Frameworks for this plugin session from the console. */
+  public enableFrameworks(enabled: boolean): void {
+    if (this.showFrameworks === enabled) return;
+    this.showFrameworks = enabled;
+    this.commandManager?.setFrameworkCommands(enabled);
+    this.visualResources?.refreshFrameworkAvailability();
+    if (!enabled) this.fileManager?.closeFrameworkPickers();
+    this.visualResourcePanel?.refreshFrameworkAvailability();
+    this.refreshSettingsTab();
   }
 
   /** Removes plugin-owned runtime fonts from all open documents. */
@@ -750,12 +784,14 @@ export default class ExcalidrawPlugin extends Plugin {
     }
   }
 
-  public forceSaveActiveView(checking: boolean): boolean {
+  public forceSaveActiveView(checking: boolean, event?: KeyboardEvent): boolean {
     if (checking) {
       return Boolean(this.app.workspace.getActiveViewOfType(ExcalidrawView));
     }
     const view = this.app.workspace.getActiveViewOfType(ExcalidrawView);
     if (view) {
+      // Obsidian's root scope can receive Ctrl+S before the view's capture handler.
+      if (event && handleTextSaveShortcut(view, event)) return true;
       void view.forceSave();
       return true;
     }
@@ -973,7 +1009,7 @@ export default class ExcalidrawPlugin extends Plugin {
       forceSaveCommand.hotkeys[0].key === "s" &&
       forceSaveCommand.hotkeys[0].modifiers.includes("Ctrl");
     const saveHandler = overridSaveShortcut
-      ? scope.register(["Ctrl"], "s", () => this.forceSaveActiveView(false))
+      ? scope.register(["Ctrl"], "s", (event) => this.forceSaveActiveView(false, event))
       : undefined;
     if (saveHandler) {
       scope.keys.unshift(scope.keys.pop()); // Force our handler to the front of the list
@@ -1013,7 +1049,7 @@ export default class ExcalidrawPlugin extends Plugin {
     this.stylesManager.destroy();
     this.stylesManager = null;
 
-    this.removeFonts();
+    this.fontManager.destroy();
     this.footerSafeAreaManager.destroy();
 
     this.eaInstances.forEach((ea) => ea?.destroy());
@@ -1068,7 +1104,9 @@ export default class ExcalidrawPlugin extends Plugin {
    * Loads settings through the plugin-owned settings manager.
    */
   public async loadSettings(): Promise<void> {
-    await this.settingsManager.loadSettings();
+    if (await this.settingsManager.loadSettings()) {
+      this.drawingEmbedToolbar.setVisible(this.settings.showDrawingEmbedToolbar);
+    }
   }
 
   /** Persists the current settings through the plugin-owned settings manager. */
@@ -1085,6 +1123,12 @@ export default class ExcalidrawPlugin extends Plugin {
   async onExternalSettingsChange() {
     const didLoadSettings = await this.settingsManager.loadSettings();
     if (didLoadSettings) {
+      this.drawingEmbedToolbar.setVisible(this.settings.showDrawingEmbedToolbar);
+      if (this.isReady) {
+        this.fontManager.updateLocalFontMigration();
+        this.fontManager.reconcileManagedLocalFonts();
+        this.fontManager.notifyFontAvailability();
+      }
       this.stencilLibraryManager?.invalidate();
       this.drawingCreationUI?.refresh();
     }

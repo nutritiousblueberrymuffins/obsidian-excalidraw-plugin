@@ -5,11 +5,11 @@ import { t } from "src/lang/helpers";
 export function showResourceMenu(menu: Menu, target: HTMLElement, event?: MouseEvent): void {
   if (event?.type === "contextmenu") { menu.showAtMouseEvent(event); return; }
   const rect = target.getBoundingClientRect();
-  menu.showAtPosition({ x: rect.left, y: rect.bottom });
+  menu.showAtPosition({ x: rect.left, y: rect.bottom }, target.ownerDocument);
 }
 
 /** Show a cancellable native action dialog. */
-export function resourceInput(app: App, title: string, options: { value?: string; message?: string; danger?: boolean } = {}): Promise<string | null> {
+export function resourceInput(app: App, title: string, options: { value?: string; message?: string; items?: readonly string[]; danger?: boolean } = {}): Promise<string | null> {
   return new Promise(resolve => {
     const modal = new Modal(app);
     modal.setTitle(title);
@@ -21,12 +21,20 @@ export function resourceInput(app: App, title: string, options: { value?: string
       modal.close();
     };
     if (options.message) modal.contentEl.createEl("p", { text: options.message });
+    if (options.items?.length) {
+      const list = modal.contentEl.createEl("ul");
+      for (const item of options.items) list.createEl("li", { text: item });
+    }
     if (options.value !== undefined) {
-      const input = modal.contentEl.createEl("input", { type: "text", value, attr: { "aria-label": t("VR_NAME") } });
+      const input = modal.contentEl.createEl("input", {
+        type: "text", value, cls: "excalidraw-resource-dialog-input", attr: { "aria-label": t("VR_NAME") },
+      });
       input.oninput = () => { value = input.value; };
       input.onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); accept(); } };
     }
-    new Setting(modal.contentEl).addButton(button => {
+    const actions = new Setting(modal.contentEl);
+    if (options.danger) actions.addButton(button => button.setButtonText(t("PROMPT_BUTTON_CANCEL")).onClick(() => modal.close()));
+    actions.addButton(button => {
       if (options.danger) button.setWarning(); else button.setCta();
       button.setButtonText(t(options.danger ? "VR_DELETE" : "VR_SAVE")).onClick(accept);
     });

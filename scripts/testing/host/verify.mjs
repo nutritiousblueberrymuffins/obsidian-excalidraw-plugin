@@ -14,6 +14,9 @@ import { runEmbedControlsScenario } from "./embedControls.mjs";
 import { runEmbedRegressionsScenario } from "./embedRegressions.mjs";
 import { runEmbedReliabilityScenario } from "./embedReliability.mjs";
 import { runFrameSemanticsScenario } from "./frameSemantics.mjs";
+import { runContextMenuScenario } from "./contextMenu.mjs";
+import { runIssueRegressionsScenario } from "./issueRegressions.mjs";
+import { runObsidianCompatibilityScenario } from "./obsidianCompatibility.mjs";
 import { runGroupedLinkClickScenario } from "./groupedLinkClick.mjs";
 import { runLatexInputScenario } from "./latexInput.mjs";
 import { runImageGeometryScenario } from "./imageGeometry.mjs";
@@ -92,8 +95,9 @@ if (fullProfile && markdownMigrationControl)
   throw Error("Host-only Markdown migration is a focused diagnostic, not full coverage");
 const extrasServices =
   coreScenarios || process.argv.includes("--extras-services");
+const touchInvestigations = process.argv.includes("--touch-investigations");
 const devices =
-  fullProfile || profile === "devices" || process.argv.includes("--devices");
+  fullProfile || profile === "devices" || process.argv.includes("--devices") || touchInvestigations;
 const textUndo = coreScenarios || process.argv.includes("--text-undo");
 const stability = coreScenarios || profile === "soak" || process.argv.includes("--stability");
 const nativeCLI = coreScenarios || process.argv.includes("--native-cli");
@@ -102,6 +106,10 @@ const embedControls = coreScenarios || process.argv.includes("--embed-controls")
 const embedRegressions = coreScenarios || process.argv.includes("--embed-regressions");
 const embedReliability = coreScenarios || process.argv.includes("--embed-reliability");
 const frameSemantics = coreScenarios || process.argv.includes("--frame-semantics");
+const contextMenu = coreScenarios || process.argv.includes("--context-menu");
+const issueInvestigations = process.argv.includes("--issue-investigations");
+const issueRegressions = coreScenarios || issueInvestigations || process.argv.includes("--issue-regressions");
+const obsidianCompatibility = coreScenarios || process.argv.includes("--obsidian-compatibility");
 const groupedLinkClick =
   coreScenarios || process.argv.includes("--grouped-link-click");
 const latexInput = coreScenarios || process.argv.includes("--latex-input");
@@ -170,6 +178,7 @@ const flags = [
   "--markdown-migration-control",
   "--extras-services",
   "--devices",
+  "--touch-investigations",
   "--data-integrity",
   "--workflow-fixes",
   "--workflow-bundle",
@@ -189,6 +198,10 @@ const flags = [
   "--embed-regressions",
   "--embed-reliability",
   "--frame-semantics",
+  "--context-menu",
+  "--issue-regressions",
+  "--obsidian-compatibility",
+  "--issue-investigations",
   "--grouped-link-click",
   "--latex-input",
   "--latex-preview",
@@ -386,6 +399,9 @@ try {
         ...(embedRegressions ? [runEmbedRegressionsScenario] : []),
         ...(embedReliability ? [runEmbedReliabilityScenario] : []),
         ...(frameSemantics ? [runFrameSemanticsScenario] : []),
+        ...(contextMenu ? [runContextMenuScenario] : []),
+        ...(obsidianCompatibility ? [runObsidianCompatibilityScenario] : []),
+        ...(issueRegressions ? [context => runIssueRegressionsScenario({ ...context, investigateTray: issueInvestigations })] : []),
         ...(groupedLinkClick ? [runGroupedLinkClickScenario] : []),
         ...(latexInput ? [runLatexInputScenario] : []),
         ...(latexPreview
@@ -454,6 +470,8 @@ try {
         kplexOntology,
         embedControls,
         frameSemantics,
+        issueRegressions,
+        touchInvestigations,
       });
       deviceReport.source = combination?.manifests.plugin || source;
       deviceReport.artifacts = report.artifacts.installedHashes;

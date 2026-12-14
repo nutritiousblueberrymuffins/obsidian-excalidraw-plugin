@@ -1,3 +1,5 @@
+import { DEFAULT_USER_FONTS } from "src/core/settings/userFontSettings";
+import type { UserFontSettings } from "src/types/fontRegistry";
 /**
  * Plugin settings data model: the persisted-settings interface and its
  * default values, decoupled from `src/core/settings.ts`'s
@@ -87,6 +89,7 @@ export interface ExcalidrawSettings {
   annotatePreserveSize: boolean;
   displaySVGInPreview: boolean; //No longer used since 1.9.13
   previewImageType: PreviewImageType; //Introduced with 1.9.13
+  showDrawingEmbedToolbar: boolean;
   renderingConcurrency: number;
   imageCacheRetentionDays: number;
   allowImageCache: boolean;
@@ -164,8 +167,9 @@ export interface ExcalidrawSettings {
   experimentalLivePreview: boolean;
   fadeOutExcalidrawMarkup: boolean;
   loadPropertySuggestions: boolean;
-  experimentalEnableFourthFont: boolean;
-  experimantalFourthFont: string;
+  legacyVaultFontPath: string | null;
+  additionalFonts: string[];
+  userFonts: UserFontSettings;
   addDummyTextElement: boolean;
   zoteroCompatibility: boolean;
   fieldSuggester: boolean;
@@ -223,7 +227,6 @@ export interface ExcalidrawSettings {
   visualResources: VisualResourcePreferences;
   frameworkFolder: string;
   frameworksOnBlank: boolean;
-  frameworksSnoozedUntil: number;
   frameworkCatalogCheckedAt: number;
   frameworkCatalog: FrameworkRemote[];
   frameworkInstalls: Record<string, FrameworkInstallState>;
@@ -442,6 +445,7 @@ export const DEFAULT_SETTINGS: ExcalidrawSettings = {
   annotatePreserveSize: false,
   displaySVGInPreview: false,
   previewImageType: PreviewImageType.SVG,
+  showDrawingEmbedToolbar: true,
   renderingConcurrency: 3,
   imageCacheRetentionDays: 30,
   allowImageCache: true,
@@ -515,8 +519,9 @@ export const DEFAULT_SETTINGS: ExcalidrawSettings = {
   experimentalLivePreview: true,
   fadeOutExcalidrawMarkup: false,
   loadPropertySuggestions: false,
-  experimentalEnableFourthFont: false,
-  experimantalFourthFont: "Virgil",
+  legacyVaultFontPath: null,
+  additionalFonts: [],
+  userFonts: DEFAULT_USER_FONTS,
   addDummyTextElement: false,
   zoteroCompatibility: false,
   fieldSuggester: true,
@@ -586,7 +591,6 @@ export const DEFAULT_SETTINGS: ExcalidrawSettings = {
   visualResources: {},
   frameworkFolder: "",
   frameworksOnBlank: true,
-  frameworksSnoozedUntil: 0,
   frameworkCatalogCheckedAt: 0,
   frameworkCatalog: [],
   frameworkInstalls: {},

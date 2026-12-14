@@ -12,12 +12,13 @@ import { getExcalidrawEmbeddedFilesFiletree, getIMGFilename } from "src/utils/fi
 import { blobToDataURL } from "src/utils/coreUtils";
 import type { VisualDiscoveryRule, VisualResource, VisualResourceLocator } from "src/types/visualResourceTypes";
 import type ExcalidrawView from "src/view/ExcalidrawView";
+import { FrameworkLibraryModal } from "../Dialogs/FrameworkLibraryModal";
 import { EmbeddedFilesLoader } from "../EmbeddedFileLoader";
 import { getLucideIcons, prepareLucideIcon } from "../lucideIcons";
-import { FrameworkCatalog } from "./FrameworkCatalog";
+import { FRAMEWORK_CATALOG_CHECK_INTERVAL, FrameworkCatalog } from "./FrameworkCatalog";
 import { ResourceCollections } from "./ResourceCollections";
 import { addCanvasResource, drawingTarget, writableDocument } from "./VisualResourceTargets";
-import { compileVisualExclusions, compileVisualRules, DRAWING_PREVIEW_SCENE_LENGTH, DRAWING_PREVIEW_SOURCE_BYTES,
+import { compileVisualExclusions, compileVisualRules, DEFAULT_DARK_THUMBNAIL_BACKGROUND, DRAWING_PREVIEW_SCENE_LENGTH, DRAWING_PREVIEW_SOURCE_BYTES,
   frameworkResource,
   MAX_THUMBNAIL_ELEMENTS, readIconLibrarySettings, visualResourceKey } from "./visualResourceModel";
 import { indexedVisualFrameNames, readVisualResourceCandidate } from "./visualResourceDiscovery";
@@ -44,6 +45,7 @@ type MindMapBuilder = {
 export class VisualResources {
   public readonly collections: ResourceCollections;
   public readonly frameworks: FrameworkCatalog;
+  private frameworkLibrary: { dialog: FrameworkLibraryModal; closed: Promise<void> } | null = null;
   private drag: { token: string; resource: VisualResource; file: TFile | null } | null = null;
   private disposed = false;
   private readonly previews = new Map<string, string>();
@@ -54,11 +56,12 @@ export class VisualResources {
   private readonly thumbnailCache: DrawingThumbnailCache;
   private drawingPreviewQueue: Promise<unknown> = Promise.resolve();
   private previewScene: { file: TFile; path: string; mtime: number; scene: Awaited<ReturnType<typeof readDrawingPreviewScene>> } | null = null;
-  private readonly lucideAttachments = new Map<string, TFile>();
 
   constructor(private readonly plugin: ExcalidrawPlugin) {
     this.collections = plugin.addChild(new ResourceCollections(plugin));
     this.frameworks = new FrameworkCatalog(plugin);
+    this.refreshFrameworkAvailability();
+    plugin.registerInterval(window.setInterval(() => this.refreshFrameworkAvailability(), FRAMEWORK_CATALOG_CHECK_INTERVAL));
     const owner = plugin.app.workspace.containerEl.ownerDocument.defaultView;
     this.thumbnailCache = new DrawingThumbnailCache(owner, "Excalidraw Visual Resources " + plugin.app.appId,
       () => plugin.settings.imageCacheRetentionDays ?? 30);
@@ -66,13 +69,34 @@ export class VisualResources {
     plugin.register(() => {
       this.disposed = true;
       this.frameworks.destroy();
+      this.frameworkLibrary?.dialog.close();
       this.thumbnailCache.destroy();
       this.endDrag();
       this.previews.clear();
       this.framePreviews.clear();
       this.previewScene = null;
-      this.lucideAttachments.clear();
     });
+  }
+
+  /** Open the shared catalog dialog and settle when the user returns to the picker or workspace. */
+  public openFrameworkLibrary(): Promise<void> {
+    if (this.disposed || !this.plugin.frameworksEnabled) return Promise.resolve();
+    if (this.frameworkLibrary) return this.frameworkLibrary.closed;
+    let finish: () => void;
+    const closed = new Promise<void>(resolve => { finish = resolve; });
+    const dialog = new FrameworkLibraryModal(this.plugin.app, this.frameworks, () => {
+      this.frameworkLibrary = null;
+      finish();
+    });
+    this.frameworkLibrary = { dialog, closed };
+    dialog.open();
+    return closed;
+  }
+
+  /** Refresh the enabled catalog or close it when the feature is hidden. */
+  public refreshFrameworkAvailability(): void {
+    if (this.plugin.frameworksEnabled) void this.frameworks.updates().catch(() => {});
+    else this.frameworkLibrary?.dialog.close();
   }
 
   /** Read compatible script settings as defaults without altering the installed script. */
@@ -80,6 +104,18 @@ export class VisualResources {
     const settings = this.plugin.settings.scriptEngineSettings;
     const stock = Object.keys(settings).find(name => name.startsWith("Downloaded/") && name.endsWith("/Icon Library"));
     return readIconLibrarySettings(settings[scriptName] ?? (stock ? settings[stock] : undefined));
+  }
+
+  /** Resolve the shared layout and theme-specific preview background. */
+  public galleryOptions(owner: Document, scriptName?: string) {
+    const defaults = this.iconSettings(scriptName);
+    const preferences = this.plugin.settings.visualResources;
+    const dark = owner.body.hasClass("theme-dark");
+    return {
+      list: preferences.list,
+      size: preferences.thumbnailSize ?? defaults.thumbnailSize,
+      background: dark ? preferences.darkBackground ?? DEFAULT_DARK_THUMBNAIL_BACKGROUND : preferences.lightBackground ?? defaults.lightBackground,
+    };
   }
 
   /** The browser's new rules override imported defaults once explicitly configured. */
@@ -120,7 +156,6 @@ export class VisualResources {
       const keywords = matches.map(match => match.keyword);
       result.push({ locator, kind, title: keywords[0] || file.basename, source: file.path, keywords,
         groups: [...new Set([...matches.map(match => match.group), ...children.flatMap(child => child.groups ?? [])])],
-        other: !matches.length && !children.length && !explicit && (!candidate.drawing || rules.drawing.length > 0),
         frames: children, drawing: candidate.drawing,
         inspectFrames: children.length > 0 || candidate.drawing && candidate.extension === "excalidraw",
       });
@@ -129,12 +164,17 @@ export class VisualResources {
       result.push({ locator: { provider: "lucide", icon: icon.icon }, kind: "icon", title: icon.name, source: "Lucide", keywords: [icon.icon] });
     }
     if (progress) progress([...result].sort((a, b) => a.title.localeCompare(b.title)));
-    const [stencils, frameworks] = await Promise.all([this.plugin.stencilLibraryManager.getResourceLibraries(), this.frameworks.list()]);
+    const [stencils, frameworks] = await Promise.all([
+      this.plugin.stencilLibraryManager.getResourceLibraries(),
+      this.plugin.frameworksEnabled ? this.frameworks.list() : [] as const,
+    ]);
     for (const { item, path } of stencils.items) {
       result.push({ locator: { provider: "stencil", id: item.id, path }, kind: "stencil",
         title: item.name || item.id, source: path ?? t("VR_DEFAULT_LIBRARY"), keywords: [], previewElements: item.elements });
     }
-    for (const { item, path } of frameworks) result.push(frameworkResource(path, item));
+    if (this.plugin.frameworksEnabled) {
+      for (const { item, path } of frameworks) result.push(frameworkResource(path, item));
+    }
     return result.sort((a, b) => a.title.localeCompare(b.title));
   }
 
@@ -143,9 +183,12 @@ export class VisualResources {
     if (resource.locator.provider !== "vault") return [];
     const file = this.sourceFile(resource);
     if (!file || !this.plugin.isExcalidrawFile(file)) return [];
-    if (file.stat.size > COLD_DRAWING_BYTES && resource.frames?.length) return resource.frames;
-    if (file.stat.size > DRAWING_PREVIEW_SOURCE_BYTES) return [];
-    return this.inspectFrames(file, scriptName);
+    const frames = file.stat.size > COLD_DRAWING_BYTES && resource.frames?.length
+      ? resource.frames
+      : file.stat.size <= DRAWING_PREVIEW_SOURCE_BYTES ? await this.inspectFrames(file, scriptName) : [];
+    return frames.length && this.thumbnailFrameName(file)?.trim()
+      ? [this.frameResource(file, "", t("FRAME_WHOLE"), []), ...frames]
+      : frames;
   }
 
   private async inspectFrames(file: TFile, scriptName?: string): Promise<VisualResource[]> {
@@ -187,7 +230,7 @@ export class VisualResources {
   public async curatedFrames(scriptName?: string): Promise<VisualResource[]> {
     const grouped = new Map<string, Set<string>>();
     for (const { locator } of this.collections.curated) {
-      if (locator.provider !== "vault" || !locator.frame) continue;
+      if (locator.provider !== "vault" || locator.frame === undefined) continue;
       const frames = grouped.get(locator.path) ?? new Set<string>();
       frames.add(locator.frame);
       grouped.set(locator.path, frames);
@@ -196,6 +239,7 @@ export class VisualResources {
     for (const [path, ids] of grouped) {
       const file = this.plugin.app.vault.getFileByPath(path);
       if (!file || !this.plugin.isExcalidrawFile(file)) continue;
+      if (ids.delete("")) results.push(this.frameResource(file, "", t("FRAME_WHOLE"), []));
       // Large drawings can supply named references from metadata. Preserve
       // those saved curation keys even if the drawing later becomes smaller.
       for (const name of indexedVisualFrameNames(readVisualResourceCandidate(this.plugin, file))) {
@@ -213,7 +257,9 @@ export class VisualResources {
 
   /** Resolve a library item by its current provider and owner. */
   public async libraryItem(locator: VisualResourceLocator): Promise<LibraryItem | undefined> {
-    if (locator.provider === "framework") return (await this.frameworks.items(locator.path)).find(item => item.id === locator.id);
+    if (locator.provider === "framework" && this.plugin.frameworksEnabled) {
+      return (await this.frameworks.items(locator.path)).find(item => item.id === locator.id);
+    }
     if (locator.provider !== "stencil") return;
     const library = await this.plugin.stencilLibraryManager.getResourceLibraries();
     return library.items.find(({ item, path }) => item.id === locator.id && locator.path === path)?.item;
@@ -232,8 +278,12 @@ export class VisualResources {
     if (file) await this.plugin.app.workspace.openLinkText(this.link(resource, file), "", "tab");
   }
 
+  private frameSubpath(resource: VisualResource): string | undefined {
+    if (resource.locator.provider === "vault" && resource.locator.frame !== undefined) return "#^frame=" + resource.locator.frame;
+  }
+
   private link(resource: VisualResource, file: TFile): string {
-    return file.path + (resource.locator.provider === "vault" && resource.locator.frame ? "#^frame=" + resource.locator.frame : "");
+    return file.path + (this.frameSubpath(resource) ?? "");
   }
 
   /** Route eligible gallery cards through Obsidian's Page Preview and its modifier settings. */
@@ -270,10 +320,10 @@ export class VisualResources {
     validate();
   }
 
+  /** Document targets can link only to existing vault resources. */
   public canInsertInto(resource: VisualResource, view: View | null): boolean {
     if (this.writable(drawingTarget(view))) return true;
     if (!writableDocument(view)) return false;
-    if (resource.locator.provider === "lucide") return true;
     const source = this.sourceFile(resource);
     return resource.locator.provider === "vault" && !!source && source !== view.file;
   }
@@ -288,9 +338,9 @@ export class VisualResources {
     const path = target.path;
     const valid = () => !this.disposed && active() && view.file === target && target.path === path &&
       vault.getFileByPath(path) === target && writableDocument(view);
-    const subpath = resource.locator.provider === "vault" && resource.locator.frame ? "#^frame=" + resource.locator.frame : undefined;
+    const subpath = this.frameSubpath(resource);
     try {
-      const source = resource.locator.provider === "lucide" ? await this.lucideAttachment(resource.locator.icon, path, valid) : this.sourceFile(resource);
+      const source = this.sourceFile(resource);
       if (!source || !valid()) return;
       if (view instanceof MarkdownView) {
         view.editor.replaceSelection(this.markdownLink(source, target, subpath));
@@ -298,21 +348,6 @@ export class VisualResources {
         addCanvasResource(view, source, subpath);
       }
     } catch { if (active()) new Notice(t("VR_INSERT_FAILED")); }
-  }
-
-  private async lucideAttachment(icon: string, targetPath: string, active: () => boolean): Promise<TFile | null> {
-    if (!/^[a-z0-9-]+$/.test(icon)) return null;
-    const svg = getIcon(icon);
-    if (!svg) return null;
-    svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    const { vault, fileManager } = this.plugin.app;
-    const cached = this.lucideAttachments.get(icon);
-    if (cached && vault.getFileByPath(cached.path) === cached && await vault.cachedRead(cached) === svg.outerHTML) return cached;
-    const path = await fileManager.getAvailablePathForAttachment(icon + ".svg", targetPath);
-    if (!active()) return null;
-    const file = await vault.create(path, svg.outerHTML);
-    this.lucideAttachments.set(icon, file);
-    return file;
   }
 
   /** Insert through the corresponding native engine, revalidating after each asynchronous preparation. */
@@ -382,7 +417,7 @@ export class VisualResources {
       }
       if (!isNote && !this.plugin.isExcalidrawFile(source) && !IMAGE_TYPES.includes(source.extension.toLowerCase())) return [];
       const id = isNote ? ea.addText(center.x, center.y, "[[" + link + "]]") :
-        await ea.addImage(0, 0, resource.locator.frame ? link : source, true);
+        await ea.addImage(0, 0, frameId === undefined ? source : link, true);
       const element = ea.getElement(id);
       if (!element) return [];
       if ((resource.kind === "icon" || !!scriptName) && !isNote) {
@@ -486,8 +521,7 @@ export class VisualResources {
     if (!this.canDropInMarkdown(transfer, target) || transfer.getData(DRAG_TYPE) !== this.drag.token) return null;
     const { resource, file } = this.drag;
     this.endDrag();
-    const frame = resource.locator.provider === "vault" && resource.locator.frame;
-    return this.markdownLink(file, target, frame ? "#^frame=" + frame : undefined);
+    return this.markdownLink(file, target, this.frameSubpath(resource));
   }
 
   /** Consume a drop once in the receiving drawing. */
@@ -518,18 +552,24 @@ export class VisualResources {
         .map(source => [source.path, source.stat.mtime, source.stat.size]);
       memo?.set(file, dependencies);
     }
-    const rendition = drawing && resource.locator.provider === "vault" && !resource.locator.frame ? this.exportedPreview(file, dark) : null;
-    const thumbnail: unknown = drawing ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter?.[FRAME_THUMBNAIL_PROPERTY] : null;
+    const rendition = drawing && resource.locator.provider === "vault" && resource.locator.frame === undefined ? this.exportedPreview(file, dark) : null;
+    const thumbnail = drawing ? this.thumbnailFrameName(file) : undefined;
     return JSON.stringify([visualResourceKey(resource.locator), !!drawing, file?.stat.mtime, file?.stat.size, dark, dependencies ?? [],
-      rendition?.path, rendition?.stat.mtime, typeof thumbnail === "string" ? thumbnail : null]);
+      rendition?.path, rendition?.stat.mtime, thumbnail ?? null]);
+  }
+
+  private thumbnailFrameName(file: TFile): string | undefined {
+    const value: unknown = this.plugin.app.metadataCache.getFileCache(file)?.frontmatter?.[FRAME_THUMBNAIL_PROPERTY];
+    return typeof value === "string" ? value : undefined;
   }
 
   private exportedPreview(file: TFile, dark: boolean): TFile | null {
     const vault = this.plugin.app.vault;
-    const thumbnail: unknown = this.plugin.app.metadataCache.getFileCache(file)?.frontmatter?.[FRAME_THUMBNAIL_PROPERTY];
-    if (typeof thumbnail === "string" && thumbnail.trim()) return null;
+    if (this.thumbnailFrameName(file)?.trim()) return null;
     const theme = dark ? "dark" : "light";
-    for (const extension of [theme + ".png", theme + ".svg", "png", "svg"]) {
+    const extensions = [theme + ".png", theme + ".svg"];
+    if (!dark) extensions.push("png", "svg");
+    for (const extension of extensions) {
       const candidate = vault.getFileByPath(getIMGFilename(file.path, extension));
       if (candidate && candidate.stat.mtime >= file.stat.mtime && candidate.stat.size <= DRAWING_PREVIEW_BYTES) return candidate;
     }
@@ -555,16 +595,17 @@ export class VisualResources {
       const epoch = this.previewEpoch;
       const pending = this.drawingPreviewQueue.then(async () => {
         if (this.disposed || !active() || this.sourceFile(resource) !== file || file.path !== path || file.stat.mtime !== mtime) return null;
-        const rendition = !frame && this.exportedPreview(file, dark);
+        const rendition = frame === undefined && this.exportedPreview(file, dark);
         if (rendition) return this.plugin.app.vault.getResourcePath(rendition);
         const current = () => !this.disposed && active() && this.sourceFile(resource) === file && file.path === path && file.stat.mtime === mtime;
         const persistent = () => epoch === this.previewEpoch && this.plugin.settings.allowImageCache;
         const cacheId = JSON.stringify([path, frame ?? null, dark]);
-        const stamp = THUMBNAIL_VERSION + key;
+        const stamp = (dark ? "png-v3" : THUMBNAIL_VERSION) + key;
         const png = persistent() ? await this.thumbnailCache.get(cacheId, stamp) : null;
         if (!current()) return null;
         let image = png && persistent() ? await blobToDataURL(png) : null;
-        if (!image && !frame) {
+        // The shared embed cache can contain a light export under a dark-canvas key.
+        if (!image && frame === undefined && !dark) {
           const loader = new EmbeddedFilesLoader(this.plugin, dark);
           const result = await loader.getObsidianImage(file, 0, {
             cachedExcalidrawMaxBytes: DRAWING_PREVIEW_BYTES,
@@ -581,7 +622,7 @@ export class VisualResources {
             ? previous.scene : await readDrawingPreviewScene(this.plugin.app.vault, file, DRAWING_PREVIEW_SCENE_LENGTH);
           if (!current()) return null;
           if (scene.elements.length <= MAX_THUMBNAIL_ELEMENTS) this.previewScene = { file, path, mtime, scene };
-          const thumbnail: unknown = this.plugin.app.metadataCache.getFileCache(file)?.frontmatter?.[FRAME_THUMBNAIL_PROPERTY];
+          const thumbnail = this.thumbnailFrameName(file);
           rendered = await rasterizeDrawingResource(this.plugin, file, scene, frame, thumbnail, dark, current);
           if (rendered && current()) image = await blobToDataURL(rendered);
         }
@@ -596,7 +637,7 @@ export class VisualResources {
     }
     const ea = this.plugin.ea.getAPI();
     try {
-      const options = { ...ea.getExportSettings(false, false), drawingThumbnail: true };
+      const options = { ...ea.getExportSettings(false, true), drawingThumbnail: true };
       const source = resource.previewElements ?? (await this.libraryItem(resource.locator))?.elements;
       if (!source) return null;
       const elements = structuredClone(Array.from(source));

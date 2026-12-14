@@ -2,7 +2,12 @@ import type { LibraryItem } from "@zsviczian/excalidraw/types/excalidraw/types";
 
 /** Lightweight references used by discovery, collections, and insertion. */
 export type VisualResourceLocator =
-  | { provider: "vault"; path: string; frame?: string }
+  | {
+    provider: "vault";
+    path: string;
+    /** An empty frame reference selects the whole scene. */
+    frame?: string;
+  }
   | { provider: "lucide"; icon: string }
   | { provider: "stencil"; id: string; path?: string }
   | { provider: "framework"; path: string; id: string };
@@ -20,7 +25,6 @@ export interface VisualResource {
   source: string;
   keywords: string[];
   groups?: string[];
-  other?: boolean;
   drawing?: boolean;
   frames?: VisualResource[];
   inspectFrames?: boolean;
@@ -49,6 +53,7 @@ export interface VisualResourcePreferences {
   thumbnailSize?: number;
   lightBackground?: string;
   darkBackground?: string;
+  darkBackgroundCustomized?: boolean;
   excludeFolders?: string;
   linkSvgSource?: boolean;
   svgSourceProperty?: string;
